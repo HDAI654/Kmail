@@ -239,6 +239,59 @@ static bool socket_listen(
     return true;
 }
 
+static socket_t socket_accept(
+    socket_t server_socket,
+    struct sockaddr_in *client_address
+)
+{
+    if (server_socket == SOCKET_INVALID) {
+        return SOCKET_INVALID;
+    }
+
+    struct sockaddr_in address = {0};
+
+#ifdef _WIN32
+
+    int address_length = (int)sizeof(address);
+
+#else
+
+    socklen_t address_length = (socklen_t)sizeof(address);
+
+#endif
+
+    socket_t client_socket = accept(
+        server_socket,
+        (struct sockaddr *)&address,
+        &address_length
+    );
+
+    if (client_socket == SOCKET_INVALID) {
+
+#ifdef _WIN32
+
+        fprintf(
+            stderr,
+            "Accept failed: %d\n",
+            WSAGetLastError()
+        );
+
+#else
+
+        perror("Accept failed");
+
+#endif
+
+        return SOCKET_INVALID;
+    }
+
+    if (client_address != NULL) {
+        *client_address = address;
+    }
+
+    return client_socket;
+}
+
 static void socket_close(socket_t socket_fd)
 {
     if (socket_fd == SOCKET_INVALID) {
@@ -313,42 +366,44 @@ int main(void)
 
     puts("Networking initialized successfully.");
 
-    socket_t test_socket = socket_create(
+    // Create the TCP server socket.
+    socket_t server_socket = socket_create(
         AF_INET,
         SOCK_STREAM,
         IPPROTO_TCP
     );
 
-    if (test_socket == SOCKET_INVALID) {
+    if (server_socket == SOCKET_INVALID) {
         network_cleanup();
         return EXIT_FAILURE;
     }
 
     puts("TCP socket created successfully.");
 
+    // Bind the server to the local loopback interface.
     if (!socket_bind_ipv4(
-        test_socket,
+        server_socket,
         "127.0.0.1",
-        0
+        TCP_PORT
     )) {
-        socket_close(test_socket);
+        socket_close(server_socket);
         network_cleanup();
         return EXIT_FAILURE;
     }
 
     puts("TCP socket bound successfully.");
 
-    if (!socket_set_nonblocking(test_socket, true)) {
-        socket_close(test_socket);
+    // Start listening for incoming connections.
+    if (!socket_listen(server_socket, SOMAXCONN)) {
+        socket_close(server_socket);
         network_cleanup();
         return EXIT_FAILURE;
     }
 
-    puts("Non-blocking mode enabled.");
+    puts("TCP server is listening.");
+    printf("Address: 127.0.0.1:%d\n", TCP_PORT);
 
-    socket_close(test_socket);
-
-    puts("Socket closed successfully.");
+    socket_close(server_socket);
 
     network_cleanup();
 
