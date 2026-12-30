@@ -1,298 +1,20 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <time.h>
-
-#ifdef _WIN32
-
-    #define WIN32_LEAN_AND_MEAN
-    #define NOMINMAX
-
-    #include <winsock2.h>
-    #include <ws2tcpip.h>
-    #include <windows.h>
-
-#else
-
-    #include <sys/types.h>
-    #include <sys/socket.h>
-    #include <netinet/in.h>
-    #include <arpa/inet.h>
-    #include <unistd.h>
-    #include <errno.h>
-    #include <fcntl.h>
-
-
-#endif
-
-#ifdef _WIN32
-
-typedef SOCKET socket_t;
-
-#define SOCKET_INVALID INVALID_SOCKET
-
-#else
-
-typedef int socket_t;
-
-#define SOCKET_INVALID (-1)
-
-#endif
-
-
-
-#define APP_NAME                   "Kmail"
-#define APP_VERSION                "0.1.0"
-
-#define TCP_PORT                   45871
-#define UDP_DISCOVERY_PORT         45872
-
-#define MAX_MESSAGE_LENGTH         1024
-#define MAX_HOSTNAME_LENGTH        256
-#define MAX_PEERS                  32
-
-#define DISCOVERY_INTERVAL_SECONDS 2
-#define PEER_TIMEOUT_SECONDS       8
-
-static bool network_initialize(void)
-{
-#ifdef _WIN32
-
-    WSADATA wsa_data;
-
-    int result = WSAStartup(
-        MAKEWORD(2, 2),
-        &wsa_data
-    );
-
-    if (result != 0) {
-        fprintf(
-            stderr,
-            "WSAStartup failed: %d\n",
-            result
-        );
-
-        return false;
-    }
-
-    // Verify that Winsock negotiated version 2.2.
-    if (LOBYTE(wsa_data.wVersion) != 2 ||
-        HIBYTE(wsa_data.wVersion) != 2) {
-
-        WSACleanup();
-
-        fprintf(stderr, "Winsock 2.2 is unavailable.\n");
-
-        return false;
-    }
-
-#endif
-
-    return true;
-}
-
-static void network_cleanup(void)
-{
-#ifdef _WIN32
-
-    WSACleanup();
-
-#endif
-}
-
-
-static socket_t socket_create(
-    int address_family,
-    int socket_type,
-    int protocol
-)
-{
-    socket_t socket_fd = socket(
-        address_family,
-        socket_type,
-        protocol
-    );
-
-    if (socket_fd == SOCKET_INVALID) {
-
-#ifdef _WIN32
-
-        fprintf(
-            stderr,
-            "Socket creation failed: %d\n",
-            WSAGetLastError()
-        );
-
-#else
-
-        perror("Socket creation failed");
-
-#endif
-
-        return SOCKET_INVALID;
-    }
-
-    return socket_fd;
-}
-
-static bool socket_bind_ipv4(
-    socket_t socket_fd,
-    const char *ipv4_address,
-    uint16_t port
-)
-{
-    if (socket_fd == SOCKET_INVALID || ipv4_address == NULL) {
-        return false;
-    }
-
-    struct sockaddr_in address = {0};
-
-    address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-
-    // Convert the IPv4 string into its binary representation.
-    if (inet_pton(
-        AF_INET,
-        ipv4_address,
-        &address.sin_addr
-    ) != 1) {
-
-        fprintf(
-            stderr,
-            "Invalid IPv4 address: %s\n",
-            ipv4_address
-        );
-
-        return false;
-    }
-
-#ifdef _WIN32
-
-    if (bind(
-        socket_fd,
-        (const struct sockaddr *)&address,
-        (int)sizeof(address)
-    ) == SOCKET_ERROR) {
-
-        fprintf(
-            stderr,
-            "Socket binding failed: %d\n",
-            WSAGetLastError()
-        );
-
-        return false;
-    }
-
-#else
-
-    if (bind(
-        socket_fd,
-        (const struct sockaddr *)&address,
-        (socklen_t)sizeof(address)
-    ) == -1) {
-
-        perror("Socket binding failed");
-
-        return false;
-    }
-
-#endif
-
-    return true;
-}
-
-static bool socket_listen(
-    socket_t socket_fd,
-    int backlog
-)
-{
-    if (socket_fd == SOCKET_INVALID || backlog <= 0) {
-        return false;
-    }
-
-#ifdef _WIN32
-
-    if (listen(socket_fd, backlog) == SOCKET_ERROR) {
-
-        fprintf(
-            stderr,
-            "Socket listen failed: %d\n",
-            WSAGetLastError()
-        );
-
-        return false;
-    }
-
-#else
-
-    if (listen(socket_fd, backlog) == -1) {
-        perror("Socket listen failed");
-        return false;
-    }
-
-#endif
-
-    return true;
-}
-
-static socket_t socket_accept(
-    socket_t server_socket,
-    struct sockaddr_in *client_address
-)
-{
-    if (server_socket == SOCKET_INVALID) {
-        return SOCKET_INVALID;
-    }
-
-    struct sockaddr_in address = {0};
-
-#ifdef _WIN32
-
-    int address_length = (int)sizeof(address);
-
-#else
-
-    socklen_t address_length = (socklen_t)sizeof(address);
-
-#endif
-
-    socket_t client_socket = accept(
-        server_socket,
-        (struct sockaddr *)&address,
-        &address_length
-    );
-
-    if (client_socket == SOCKET_INVALID) {
-
-#ifdef _WIN32
-
-        fprintf(
-            stderr,
-            "Accept failed: %d\n",
-            WSAGetLastError()
-        );
-
-#else
-
-        perror("Accept failed");
-
-#endif
-
-        return SOCKET_INVALID;
-    }
-
-    if (client_address != NULL) {
-        *client_address = address;
-    }
-
-    return client_socket;
-}
-
-#define _POSIX_C_SOURCE 200809L
+/*
+ * Kmail 1.0.0
+ * --------------------------------------------------------------------------
+ * A small, decentralized LAN group chat.
+ *
+ * Each running instance:
+ *   1. Listens for TCP connections on TCP_PORT.
+ *   2. Announces itself and discovers peers with UDP broadcast.
+ *   3. Establishes one TCP connection per peer (deterministic direction).
+ *   4. Broadcasts each typed message to every connected peer.
+ *
+ * No central server, internet connection, or third-party networking library
+ * is required. All peers must be on the same LAN and allow the two UDP/TCP
+ * ports through their firewalls.
+ */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -302,640 +24,817 @@ static socket_t socket_accept(
 #include <time.h>
 
 #ifdef _WIN32
-
     #define WIN32_LEAN_AND_MEAN
     #define NOMINMAX
-
     #include <winsock2.h>
     #include <ws2tcpip.h>
     #include <windows.h>
-
+    typedef SOCKET socket_t;
+    #define SOCKET_INVALID INVALID_SOCKET
+    #define THREAD_RETURN DWORD
+    #define THREAD_CALL WINAPI
+    typedef HANDLE thread_t;
+    typedef CRITICAL_SECTION mutex_t;
 #else
-
     #include <sys/types.h>
     #include <sys/socket.h>
     #include <netinet/in.h>
     #include <arpa/inet.h>
     #include <unistd.h>
     #include <errno.h>
-    #include <fcntl.h>
-
-
+    #include <sys/time.h>
+    #include <pthread.h>
+    typedef int socket_t;
+    #define SOCKET_INVALID (-1)
+    #define THREAD_RETURN void *
+    #define THREAD_CALL
+    typedef pthread_t thread_t;
+    typedef pthread_mutex_t mutex_t;
 #endif
 
-#ifdef _WIN32
+/* ------------------------------ Configuration ---------------------------- */
 
-typedef SOCKET socket_t;
+#define APP_NAME                 "Kmail"
+#define APP_VERSION              "1.0.0"
+#define TCP_PORT                 45871
+#define UDP_DISCOVERY_PORT       45872
+#define DISCOVERY_INTERVAL_SEC   2
+#define MAX_NAME_LENGTH          63
+#define MAX_MESSAGE_LENGTH       1024
+#define MAX_LINE_LENGTH          1200
+#define MAX_PEERS                128
+#define PEER_ID_LENGTH           32
 
-#define SOCKET_INVALID INVALID_SOCKET
+/* ---------------------------- Shared application state ------------------- */
 
-#else
+typedef struct {
+    bool active;
+    socket_t socket_fd;
+    char id[PEER_ID_LENGTH + 1];
+    char name[MAX_NAME_LENGTH + 1];
+} peer_t;
 
-typedef int socket_t;
+typedef struct {
+    socket_t socket_fd;
+    bool inbound;
+    char id[PEER_ID_LENGTH + 1];
+    char name[MAX_NAME_LENGTH + 1];
+} connection_context_t;
 
-#define SOCKET_INVALID (-1)
+static volatile bool g_running = true;
+static socket_t g_listen_socket = SOCKET_INVALID;
+static socket_t g_discovery_socket = SOCKET_INVALID;
+static char g_local_id[PEER_ID_LENGTH + 1];
+static char g_local_name[MAX_NAME_LENGTH + 1];
+static peer_t g_peers[MAX_PEERS];
+static mutex_t g_peers_mutex;
+static mutex_t g_output_mutex;
 
-#endif
+/* ------------------------------ Mutex helpers ---------------------------- */
 
-
-
-#define APP_NAME                   "Kmail"
-#define APP_VERSION                "0.1.0"
-
-#define TCP_PORT                   45871
-#define UDP_DISCOVERY_PORT         45872
-
-#define MAX_MESSAGE_LENGTH         1024
-#define MAX_HOSTNAME_LENGTH        256
-#define MAX_PEERS                  32
-
-#define DISCOVERY_INTERVAL_SECONDS 2
-#define PEER_TIMEOUT_SECONDS       8
-
-static bool network_initialize(void)
+static void mutex_initialize(mutex_t *mutex)
 {
 #ifdef _WIN32
-
-    WSADATA wsa_data;
-
-    int result = WSAStartup(
-        MAKEWORD(2, 2),
-        &wsa_data
-    );
-
-    if (result != 0) {
-        fprintf(
-            stderr,
-            "WSAStartup failed: %d\n",
-            result
-        );
-
-        return false;
-    }
-
-    // Verify that Winsock negotiated version 2.2.
-    if (LOBYTE(wsa_data.wVersion) != 2 ||
-        HIBYTE(wsa_data.wVersion) != 2) {
-
-        WSACleanup();
-
-        fprintf(stderr, "Winsock 2.2 is unavailable.\n");
-
-        return false;
-    }
-
+    InitializeCriticalSection(mutex);
+#else
+    pthread_mutex_init(mutex, NULL);
 #endif
+}
 
+static void mutex_lock(mutex_t *mutex)
+{
+#ifdef _WIN32
+    EnterCriticalSection(mutex);
+#else
+    pthread_mutex_lock(mutex);
+#endif
+}
+
+static void mutex_unlock(mutex_t *mutex)
+{
+#ifdef _WIN32
+    LeaveCriticalSection(mutex);
+#else
+    pthread_mutex_unlock(mutex);
+#endif
+}
+
+static void mutex_destroy(mutex_t *mutex)
+{
+#ifdef _WIN32
+    DeleteCriticalSection(mutex);
+#else
+    pthread_mutex_destroy(mutex);
+#endif
+}
+
+/* ------------------------------ Thread helpers --------------------------- */
+
+static bool thread_start_detached(
+    thread_t *thread,
+    THREAD_RETURN (THREAD_CALL *entry)(void *),
+    void *argument
+)
+{
+#ifdef _WIN32
+    *thread = CreateThread(NULL, 0, entry, argument, 0, NULL);
+    if (*thread == NULL) {
+        return false;
+    }
+    CloseHandle(*thread);
     return true;
-}
-
-static void network_cleanup(void)
-{
-#ifdef _WIN32
-
-    WSACleanup();
-
-#endif
-}
-
-
-static socket_t socket_create(
-    int address_family,
-    int socket_type,
-    int protocol
-)
-{
-    socket_t socket_fd = socket(
-        address_family,
-        socket_type,
-        protocol
-    );
-
-    if (socket_fd == SOCKET_INVALID) {
-
-#ifdef _WIN32
-
-        fprintf(
-            stderr,
-            "Socket creation failed: %d\n",
-            WSAGetLastError()
-        );
-
 #else
-
-        perror("Socket creation failed");
-
-#endif
-
-        return SOCKET_INVALID;
+    pthread_attr_t attributes;
+    if (pthread_attr_init(&attributes) != 0) {
+        return false;
     }
-
-    return socket_fd;
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    int result = pthread_create(thread, &attributes, entry, argument);
+    pthread_attr_destroy(&attributes);
+    return result == 0;
+#endif
 }
 
-static bool socket_bind_ipv4(
-    socket_t socket_fd,
-    const char *ipv4_address,
-    uint16_t port
-)
-{
-    if (socket_fd == SOCKET_INVALID || ipv4_address == NULL) {
-        return false;
-    }
-
-    struct sockaddr_in address = {0};
-
-    address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-
-    // Convert the IPv4 string into its binary representation.
-    if (inet_pton(
-        AF_INET,
-        ipv4_address,
-        &address.sin_addr
-    ) != 1) {
-
-        fprintf(
-            stderr,
-            "Invalid IPv4 address: %s\n",
-            ipv4_address
-        );
-
-        return false;
-    }
-
-#ifdef _WIN32
-
-    if (bind(
-        socket_fd,
-        (const struct sockaddr *)&address,
-        (int)sizeof(address)
-    ) == SOCKET_ERROR) {
-
-        fprintf(
-            stderr,
-            "Socket binding failed: %d\n",
-            WSAGetLastError()
-        );
-
-        return false;
-    }
-
-#else
-
-    if (bind(
-        socket_fd,
-        (const struct sockaddr *)&address,
-        (socklen_t)sizeof(address)
-    ) == -1) {
-
-        perror("Socket binding failed");
-
-        return false;
-    }
-
-#endif
-
-    return true;
-}
-
-static bool socket_listen(
-    socket_t socket_fd,
-    int backlog
-)
-{
-    if (socket_fd == SOCKET_INVALID || backlog <= 0) {
-        return false;
-    }
-
-#ifdef _WIN32
-
-    if (listen(socket_fd, backlog) == SOCKET_ERROR) {
-
-        fprintf(
-            stderr,
-            "Socket listen failed: %d\n",
-            WSAGetLastError()
-        );
-
-        return false;
-    }
-
-#else
-
-    if (listen(socket_fd, backlog) == -1) {
-        perror("Socket listen failed");
-        return false;
-    }
-
-#endif
-
-    return true;
-}
-
-static socket_t socket_accept(
-    socket_t server_socket,
-    struct sockaddr_in *client_address
-)
-{
-    if (server_socket == SOCKET_INVALID) {
-        return SOCKET_INVALID;
-    }
-
-    struct sockaddr_in address = {0};
-
-#ifdef _WIN32
-
-    int address_length = (int)sizeof(address);
-
-#else
-
-    socklen_t address_length = (socklen_t)sizeof(address);
-
-#endif
-
-    socket_t client_socket = accept(
-        server_socket,
-        (struct sockaddr *)&address,
-        &address_length
-    );
-
-    if (client_socket == SOCKET_INVALID) {
-
-#ifdef _WIN32
-
-        fprintf(
-            stderr,
-            "Accept failed: %d\n",
-            WSAGetLastError()
-        );
-
-#else
-
-        perror("Accept failed");
-
-#endif
-
-        return SOCKET_INVALID;
-    }
-
-    if (client_address != NULL) {
-        *client_address = address;
-    }
-
-    return client_socket;
-}
+/* ------------------------------ Socket helpers --------------------------- */
 
 static void socket_close(socket_t socket_fd)
 {
     if (socket_fd == SOCKET_INVALID) {
         return;
     }
-
 #ifdef _WIN32
-
     closesocket(socket_fd);
-
 #else
-
     close(socket_fd);
-
 #endif
 }
 
-static bool socket_set_nonblocking(
-    socket_t socket_fd,
-    bool enabled
-)
+static void socket_shutdown(socket_t socket_fd)
 {
+    if (socket_fd == SOCKET_INVALID) {
+        return;
+    }
 #ifdef _WIN32
-
-    u_long mode = enabled ? 1UL : 0UL;
-
-    if (ioctlsocket(socket_fd, FIONBIO, &mode) == SOCKET_ERROR) {
-
-        fprintf(
-            stderr,
-            "Failed to configure socket: %d\n",
-            WSAGetLastError()
-        );
-
-        return false;
-    }
-
+    shutdown(socket_fd, SD_BOTH);
 #else
-
-    int flags = fcntl(socket_fd, F_GETFL, 0);
-
-    if (flags == -1) {
-        perror("Failed to get socket flags");
-        return false;
-    }
-
-    int updated_flags;
-
-    if (enabled) {
-        updated_flags = flags | O_NONBLOCK;
-    } else {
-        updated_flags = flags & ~O_NONBLOCK;
-    }
-
-    if (fcntl(socket_fd, F_SETFL, updated_flags) == -1) {
-        perror("Failed to set socket flags");
-        return false;
-    }
-
+    shutdown(socket_fd, SHUT_RDWR);
 #endif
+}
+
+static bool socket_send_all(socket_t socket_fd, const char *data, size_t length)
+{
+    size_t sent_total = 0;
+
+    while (sent_total < length) {
+        size_t remaining = length - sent_total;
+        int chunk = remaining > 4096 ? 4096 : (int)remaining;
+#ifdef _WIN32
+        int sent = send(socket_fd, data + sent_total, chunk, 0);
+        if (sent == SOCKET_ERROR) {
+            return false;
+        }
+#else
+        int send_flags = 0;
+#ifdef MSG_NOSIGNAL
+        send_flags |= MSG_NOSIGNAL;
+#endif
+#ifdef SO_NOSIGPIPE
+        int no_sigpipe = 1;
+        setsockopt(socket_fd, SOL_SOCKET, SO_NOSIGPIPE,
+                   &no_sigpipe, (socklen_t)sizeof(no_sigpipe));
+#endif
+        ssize_t sent = send(socket_fd, data + sent_total, (size_t)chunk, send_flags);
+        if (sent < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+#endif
+        if (sent == 0) {
+            return false;
+        }
+        sent_total += (size_t)sent;
+    }
 
     return true;
 }
 
-int main(void)
+/* Read one newline-terminated TCP frame. Returns 1, 0 on disconnect, -1 on error. */
+static int socket_receive_line(socket_t socket_fd, char *buffer, size_t capacity)
 {
-    printf("%s v%s\n", APP_NAME, APP_VERSION);
+    size_t used = 0;
 
-    if (!network_initialize()) {
-        return EXIT_FAILURE;
-    }
-
-    puts("Networking initialized successfully.");
-
-    // Create the TCP server socket.
-    socket_t server_socket = socket_create(
-        AF_INET,
-        SOCK_STREAM,
-        IPPROTO_TCP
-    );
-
-    if (server_socket == SOCKET_INVALID) {
-        network_cleanup();
-        return EXIT_FAILURE;
-    }
-
-    puts("TCP socket created successfully.");
-
-    // Bind the server to the local loopback interface.
-    if (!socket_bind_ipv4(
-        server_socket,
-        "127.0.0.1",
-        TCP_PORT
-    )) {
-        socket_close(server_socket);
-        network_cleanup();
-        return EXIT_FAILURE;
-    }
-
-    puts("TCP socket bound successfully.");
-
-    // Start listening for incoming connections.
-    if (!socket_listen(server_socket, SOMAXCONN)) {
-        socket_close(server_socket);
-        network_cleanup();
-        return EXIT_FAILURE;
-    }
-
-    puts("TCP server is listening.");
-    printf("Address: 127.0.0.1:%d\n", TCP_PORT);
-
-    puts("Waiting for an incoming connection...");
-
-    struct sockaddr_in client_address = {0};
-
-    socket_t client_socket = socket_accept(
-        server_socket,
-        &client_address
-    );
-
-    if (client_socket == SOCKET_INVALID) {
-        socket_close(server_socket);
-        network_cleanup();
-        return EXIT_FAILURE;
-    }
-
-    char client_ip[INET_ADDRSTRLEN];
-
-    if (inet_ntop(
-        AF_INET,
-        &client_address.sin_addr,
-        client_ip,
-        sizeof(client_ip)
-    ) == NULL) {
-        strcpy(client_ip, "Unknown");
-    }
-
-    printf("Client connected: %s:%d\n",
-        client_ip,
-        ntohs(client_address.sin_port));
-
-    socket_close(client_socket);
-    socket_close(server_socket);
-
-    network_cleanup();
-
-    return EXIT_SUCCESS;
-}
-
-
-static ssize_t socket_receive(
-    socket_t socket_fd,
-    char *buffer,
-    size_t buffer_size
-)
-{
-    if (socket_fd == SOCKET_INVALID ||
-        buffer == NULL ||
-        buffer_size == 0) {
+    if (capacity < 2) {
         return -1;
     }
 
+    while (used + 1 < capacity) {
+        char byte;
 #ifdef _WIN32
-
-    int received = recv(
-        socket_fd,
-        buffer,
-        (int)buffer_size,
-        0
-    );
-
-    if (received == SOCKET_ERROR) {
-        fprintf(
-            stderr,
-            "Receive failed: %d\n",
-            WSAGetLastError()
-        );
-
-        return -1;
-    }
-
+        int received = recv(socket_fd, &byte, 1, 0);
+        if (received == SOCKET_ERROR) {
+            return -1;
+        }
 #else
-
-    ssize_t received = recv(
-        socket_fd,
-        buffer,
-        buffer_size,
-        0
-    );
-
-    if (received == -1) {
-
-        if (errno == EINTR) {
+        ssize_t received = recv(socket_fd, &byte, 1, 0);
+        if (received < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+#endif
+        if (received == 0) {
             return 0;
         }
-
-        perror("Receive failed");
-        return -1;
+        if (byte == '\n') {
+            buffer[used] = '\0';
+            return 1;
+        }
+        if (byte != '\r') {
+            buffer[used++] = byte;
+        }
     }
 
-#endif
-
-    return received;
+    /* Oversized frames are rejected rather than truncated ambiguously. */
+    return -1;
 }
 
-static void socket_close(socket_t socket_fd)
+/* ------------------------------ Peer management -------------------------- */
+
+static bool peer_is_known(const char *peer_id)
 {
-    if (socket_fd == SOCKET_INVALID) {
+    bool found = false;
+    mutex_lock(&g_peers_mutex);
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        if (g_peers[i].active && strcmp(g_peers[i].id, peer_id) == 0) {
+            found = true;
+            break;
+        }
+    }
+    mutex_unlock(&g_peers_mutex);
+    return found;
+}
+
+static bool peer_add(socket_t socket_fd, const char *peer_id, const char *peer_name)
+{
+    bool added = false;
+
+    mutex_lock(&g_peers_mutex);
+
+    /* A peer ID is unique; ignore an accidental duplicate connection. */
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        if (g_peers[i].active && strcmp(g_peers[i].id, peer_id) == 0) {
+            mutex_unlock(&g_peers_mutex);
+            return false;
+        }
+    }
+
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        if (!g_peers[i].active) {
+            g_peers[i].active = true;
+            g_peers[i].socket_fd = socket_fd;
+            snprintf(g_peers[i].id, sizeof(g_peers[i].id), "%s", peer_id);
+            snprintf(g_peers[i].name, sizeof(g_peers[i].name), "%s", peer_name);
+            added = true;
+            break;
+        }
+    }
+
+    mutex_unlock(&g_peers_mutex);
+
+    if (added) {
+        mutex_lock(&g_output_mutex);
+        printf("\n[ONLINE] %s joined the chat.\n> ", peer_name);
+        fflush(stdout);
+        mutex_unlock(&g_output_mutex);
+    }
+
+    return added;
+}
+
+static void peer_remove(socket_t socket_fd, const char *peer_name)
+{
+    bool removed = false;
+
+    mutex_lock(&g_peers_mutex);
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        if (g_peers[i].active && g_peers[i].socket_fd == socket_fd) {
+            g_peers[i].active = false;
+            g_peers[i].socket_fd = SOCKET_INVALID;
+            removed = true;
+            break;
+        }
+    }
+    mutex_unlock(&g_peers_mutex);
+
+    if (removed) {
+        mutex_lock(&g_output_mutex);
+        printf("\n[OFFLINE] %s left the chat.\n> ", peer_name);
+        fflush(stdout);
+        mutex_unlock(&g_output_mutex);
+    }
+}
+
+static void broadcast_message(const char *message)
+{
+    char frame[MAX_LINE_LENGTH];
+    int frame_length = snprintf(
+        frame,
+        sizeof(frame),
+        "MSG|%s|%s|%s\n",
+        g_local_id,
+        g_local_name,
+        message
+    );
+
+    if (frame_length < 0 || (size_t)frame_length >= sizeof(frame)) {
         return;
     }
 
-#ifdef _WIN32
+    size_t delivered_to = 0;
+    mutex_lock(&g_peers_mutex);
 
-    closesocket(socket_fd);
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        if (g_peers[i].active) {
+            if (socket_send_all(g_peers[i].socket_fd, frame, (size_t)frame_length)) {
+                ++delivered_to;
+            } else {
+                /* Wake the receive thread so it can remove the failed peer. */
+                socket_shutdown(g_peers[i].socket_fd);
+            }
+        }
+    }
 
-#else
+    mutex_unlock(&g_peers_mutex);
 
-    close(socket_fd);
-
-#endif
+    if (delivered_to == 0) {
+        mutex_lock(&g_output_mutex);
+        puts("[INFO] No other users are connected yet; message was not delivered.");
+        mutex_unlock(&g_output_mutex);
+    }
 }
 
-static bool socket_set_nonblocking(
-    socket_t socket_fd,
-    bool enabled
-)
+/* ------------------------------ Connection workers ----------------------- */
+
+static THREAD_RETURN THREAD_CALL connection_worker(void *argument)
+{
+    connection_context_t *context = (connection_context_t *)argument;
+    socket_t socket_fd = context->socket_fd;
+    char peer_id[PEER_ID_LENGTH + 1] = {0};
+    char peer_name[MAX_NAME_LENGTH + 1] = {0};
+
+    if (context->inbound) {
+        /* The connecting peer must identify itself before chat data is accepted. */
+        char hello[MAX_LINE_LENGTH];
+        int result = socket_receive_line(socket_fd, hello, sizeof(hello));
+        if (result != 1 || sscanf(hello, "HELLO|%32[^|]|%63[^\n]", peer_id, peer_name) != 2) {
+            socket_close(socket_fd);
+            free(context);
+            return 0;
+        }
+    } else {
+        snprintf(peer_id, sizeof(peer_id), "%s", context->id);
+        snprintf(peer_name, sizeof(peer_name), "%s", context->name);
+
+        char hello[MAX_LINE_LENGTH];
+        int length = snprintf(hello, sizeof(hello), "HELLO|%s|%s\n", g_local_id, g_local_name);
+        if (length < 0 || (size_t)length >= sizeof(hello) ||
+            !socket_send_all(socket_fd, hello, (size_t)length)) {
+            socket_close(socket_fd);
+            free(context);
+            return 0;
+        }
+    }
+
+    if (strcmp(peer_id, g_local_id) == 0 || !peer_add(socket_fd, peer_id, peer_name)) {
+        socket_close(socket_fd);
+        free(context);
+        return 0;
+    }
+
+    free(context);
+
+    char line[MAX_LINE_LENGTH];
+    while (g_running) {
+        int result = socket_receive_line(socket_fd, line, sizeof(line));
+        if (result <= 0) {
+            break;
+        }
+
+        /* Expected message frame: MSG|sender-id|sender-name|message text */
+        if (strncmp(line, "MSG|", 4) == 0) {
+            char *sender_id = line + 4;
+            char *separator = strchr(sender_id, '|');
+            if (separator == NULL) {
+                continue;
+            }
+            *separator++ = '\0';
+            char *sender_name = separator;
+            separator = strchr(sender_name, '|');
+            if (separator == NULL) {
+                continue;
+            }
+            *separator++ = '\0';
+            if (strcmp(sender_id, g_local_id) == 0) {
+                continue;
+            }
+
+            mutex_lock(&g_output_mutex);
+            printf("\n%s: %s\n> ", sender_name, separator);
+            fflush(stdout);
+            mutex_unlock(&g_output_mutex);
+        }
+    }
+
+    peer_remove(socket_fd, peer_name);
+    socket_close(socket_fd);
+    return 0;
+}
+
+static bool start_connection(socket_t socket_fd, bool inbound,
+                             const char *peer_id, const char *peer_name)
+{
+    connection_context_t *context = (connection_context_t *)calloc(1, sizeof(*context));
+    if (context == NULL) {
+        socket_close(socket_fd);
+        return false;
+    }
+
+    context->socket_fd = socket_fd;
+    context->inbound = inbound;
+    if (peer_id != NULL) {
+        snprintf(context->id, sizeof(context->id), "%s", peer_id);
+    }
+    if (peer_name != NULL) {
+        snprintf(context->name, sizeof(context->name), "%s", peer_name);
+    }
+
+    thread_t thread;
+    if (!thread_start_detached(&thread, connection_worker, context)) {
+        socket_close(socket_fd);
+        free(context);
+        return false;
+    }
+    return true;
+}
+
+/* ------------------------------ TCP accept thread ------------------------ */
+
+static THREAD_RETURN THREAD_CALL accept_worker(void *unused)
+{
+    (void)unused;
+
+    while (g_running) {
+        struct sockaddr_in remote_address;
+#ifdef _WIN32
+        int address_length = (int)sizeof(remote_address);
+#else
+        socklen_t address_length = (socklen_t)sizeof(remote_address);
+#endif
+        socket_t client = accept(g_listen_socket,
+                                 (struct sockaddr *)&remote_address,
+                                 &address_length);
+        if (client == SOCKET_INVALID) {
+            if (!g_running) {
+                break;
+            }
+            continue;
+        }
+        start_connection(client, true, NULL, NULL);
+    }
+    return 0;
+}
+
+/* ------------------------------ UDP discovery thread --------------------- */
+
+static THREAD_RETURN THREAD_CALL discovery_worker(void *unused)
+{
+    (void)unused;
+    time_t last_announcement = 0;
+
+    while (g_running) {
+        time_t now = time(NULL);
+        if (now - last_announcement >= DISCOVERY_INTERVAL_SEC) {
+            char announcement[256];
+            int length = snprintf(announcement, sizeof(announcement),
+                                  "KMAIL1|%s|%u|%s",
+                                  g_local_id, (unsigned)TCP_PORT, g_local_name);
+            if (length > 0 && (size_t)length < sizeof(announcement)) {
+                struct sockaddr_in broadcast_address;
+                memset(&broadcast_address, 0, sizeof(broadcast_address));
+                broadcast_address.sin_family = AF_INET;
+                broadcast_address.sin_port = htons(UDP_DISCOVERY_PORT);
+                broadcast_address.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+                sendto(g_discovery_socket, announcement, length, 0,
+                       (struct sockaddr *)&broadcast_address,
+                       (int)sizeof(broadcast_address));
+            }
+            last_announcement = now;
+        }
+
+        char packet[256];
+        struct sockaddr_in sender;
+#ifdef _WIN32
+        int sender_length = (int)sizeof(sender);
+        int received = recvfrom(g_discovery_socket, packet, (int)sizeof(packet) - 1,
+                                0, (struct sockaddr *)&sender, &sender_length);
+        if (received == SOCKET_ERROR) {
+            if (!g_running) break;
+            continue;
+        }
+#else
+        socklen_t sender_length = (socklen_t)sizeof(sender);
+        ssize_t received = recvfrom(g_discovery_socket, packet, sizeof(packet) - 1,
+                                    0, (struct sockaddr *)&sender, &sender_length);
+        if (received < 0) {
+            if (!g_running) break;
+            if (errno == EINTR) continue;
+            continue;
+        }
+#endif
+        packet[received] = '\0';
+
+        char peer_id[PEER_ID_LENGTH + 1] = {0};
+        char peer_name[MAX_NAME_LENGTH + 1] = {0};
+        unsigned peer_port = 0;
+        if (sscanf(packet, "KMAIL1|%32[^|]|%u|%63[^\r\n]",
+                   peer_id, &peer_port, peer_name) != 3) {
+            continue;
+        }
+
+        if (peer_port == 0 || peer_port > 65535 ||
+            strcmp(peer_id, g_local_id) == 0 || peer_is_known(peer_id)) {
+            continue;
+        }
+
+        /* Only the lexicographically smaller ID initiates the TCP connection.
+           This prevents both peers from opening duplicate connections. */
+        if (strcmp(g_local_id, peer_id) < 0) {
+            socket_t outgoing = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (outgoing == SOCKET_INVALID) {
+                continue;
+            }
+
+            sender.sin_port = htons((uint16_t)peer_port);
+            if (connect(outgoing, (struct sockaddr *)&sender,
+                        (int)sizeof(sender)) == 0) {
+                start_connection(outgoing, false, peer_id, peer_name);
+            } else {
+                socket_close(outgoing);
+            }
+        }
+    }
+
+    return 0;
+}
+
+/* ------------------------------ Initialization --------------------------- */
+
+static bool network_initialize(void)
 {
 #ifdef _WIN32
-
-    u_long mode = enabled ? 1UL : 0UL;
-
-    if (ioctlsocket(socket_fd, FIONBIO, &mode) == SOCKET_ERROR) {
-
-        fprintf(
-            stderr,
-            "Failed to configure socket: %d\n",
-            WSAGetLastError()
-        );
-
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+        fprintf(stderr, "Winsock initialization failed.\n");
         return false;
     }
-
-#else
-
-    int flags = fcntl(socket_fd, F_GETFL, 0);
-
-    if (flags == -1) {
-        perror("Failed to get socket flags");
-        return false;
-    }
-
-    int updated_flags;
-
-    if (enabled) {
-        updated_flags = flags | O_NONBLOCK;
-    } else {
-        updated_flags = flags & ~O_NONBLOCK;
-    }
-
-    if (fcntl(socket_fd, F_SETFL, updated_flags) == -1) {
-        perror("Failed to set socket flags");
-        return false;
-    }
-
 #endif
+
+    g_listen_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (g_listen_socket == SOCKET_INVALID) {
+        perror("TCP socket creation failed");
+        return false;
+    }
+
+    int reuse = 1;
+    setsockopt(g_listen_socket, SOL_SOCKET, SO_REUSEADDR,
+#ifdef _WIN32
+               (const char *)&reuse,
+#else
+               &reuse,
+#endif
+               (int)sizeof(reuse));
+
+    struct sockaddr_in local_address;
+    memset(&local_address, 0, sizeof(local_address));
+    local_address.sin_family = AF_INET;
+    local_address.sin_port = htons(TCP_PORT);
+    local_address.sin_addr.s_addr = htonl(INADDR_ANY);
+
+    if (bind(g_listen_socket, (struct sockaddr *)&local_address,
+#ifdef _WIN32
+             (int)sizeof(local_address)
+#else
+             (socklen_t)sizeof(local_address)
+#endif
+             ) != 0 || listen(g_listen_socket, SOMAXCONN) != 0) {
+        fprintf(stderr, "Cannot listen on TCP port %d. Is another Kmail instance running?\n", TCP_PORT);
+        socket_close(g_listen_socket);
+        g_listen_socket = SOCKET_INVALID;
+        return false;
+    }
+
+    g_discovery_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (g_discovery_socket == SOCKET_INVALID) {
+        fprintf(stderr, "UDP discovery socket creation failed.\n");
+        return false;
+    }
+
+    setsockopt(g_discovery_socket, SOL_SOCKET, SO_REUSEADDR,
+#ifdef _WIN32
+               (const char *)&reuse,
+#else
+               &reuse,
+#endif
+               (int)sizeof(reuse));
+
+    int broadcast_enabled = 1;
+    setsockopt(g_discovery_socket, SOL_SOCKET, SO_BROADCAST,
+#ifdef _WIN32
+               (const char *)&broadcast_enabled,
+#else
+               &broadcast_enabled,
+#endif
+               (int)sizeof(broadcast_enabled));
+
+    /* A receive timeout lets the discovery thread periodically announce itself. */
+#ifdef _WIN32
+    DWORD timeout_ms = 1000;
+    setsockopt(g_discovery_socket, SOL_SOCKET, SO_RCVTIMEO,
+               (const char *)&timeout_ms, (int)sizeof(timeout_ms));
+#else
+    struct timeval timeout;
+    timeout.tv_sec = 1;
+    timeout.tv_usec = 0;
+    setsockopt(g_discovery_socket, SOL_SOCKET, SO_RCVTIMEO,
+               &timeout, (socklen_t)sizeof(timeout));
+#endif
+
+    struct sockaddr_in discovery_address;
+    memset(&discovery_address, 0, sizeof(discovery_address));
+    discovery_address.sin_family = AF_INET;
+    discovery_address.sin_port = htons(UDP_DISCOVERY_PORT);
+    discovery_address.sin_addr.s_addr = htonl(INADDR_ANY);
+
+    if (bind(g_discovery_socket, (struct sockaddr *)&discovery_address,
+#ifdef _WIN32
+             (int)sizeof(discovery_address)
+#else
+             (socklen_t)sizeof(discovery_address)
+#endif
+             ) != 0) {
+        fprintf(stderr, "Cannot bind UDP discovery port %d.\n", UDP_DISCOVERY_PORT);
+        socket_close(g_discovery_socket);
+        g_discovery_socket = SOCKET_INVALID;
+        return false;
+    }
 
     return true;
 }
 
+static void network_cleanup(void)
+{
+    g_running = false;
+    if (g_listen_socket != SOCKET_INVALID) {
+        socket_shutdown(g_listen_socket);
+        socket_close(g_listen_socket);
+        g_listen_socket = SOCKET_INVALID;
+    }
+    if (g_discovery_socket != SOCKET_INVALID) {
+        socket_close(g_discovery_socket);
+        g_discovery_socket = SOCKET_INVALID;
+    }
+
+    mutex_lock(&g_peers_mutex);
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        if (g_peers[i].active) {
+            socket_shutdown(g_peers[i].socket_fd);
+        }
+    }
+    mutex_unlock(&g_peers_mutex);
+
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+
+/* ------------------------------ User interface --------------------------- */
+
+static bool valid_display_name(const char *name)
+{
+    size_t length = strlen(name);
+    if (length == 0 || length > MAX_NAME_LENGTH) {
+        return false;
+    }
+    for (size_t i = 0; i < length; ++i) {
+        if (name[i] == '|' || name[i] == '\n' || name[i] == '\r') {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void generate_peer_id(void)
+{
+    /* A per-process random identifier; display names do not need to be unique. */
+    unsigned long a = (unsigned long)time(NULL);
+    unsigned long b = (unsigned long)rand();
+    unsigned long c = (unsigned long)rand();
+    unsigned long d = (unsigned long)rand();
+    snprintf(g_local_id, sizeof(g_local_id), "%08lx%08lx%08lx%08lx",
+             a & 0xffffffffUL, b & 0xffffffffUL,
+             c & 0xffffffffUL, d & 0xffffffffUL);
+}
+
 int main(void)
 {
-    printf("%s v%s\n", APP_NAME, APP_VERSION);
+    printf("%s %s — Global LAN Chat\n", APP_NAME, APP_VERSION);
+    printf("Enter your display name (max %d characters): ", MAX_NAME_LENGTH);
+    fflush(stdout);
+
+    if (fgets(g_local_name, sizeof(g_local_name), stdin) == NULL) {
+        return EXIT_FAILURE;
+    }
+    g_local_name[strcspn(g_local_name, "\r\n")] = '\0';
+    if (!valid_display_name(g_local_name)) {
+        fprintf(stderr, "Invalid name. Use 1-%d characters; '|' is not allowed.\n", MAX_NAME_LENGTH);
+        return EXIT_FAILURE;
+    }
+
+    srand((unsigned)time(NULL) ^ (unsigned)(uintptr_t)&g_local_name);
+    generate_peer_id();
+    mutex_initialize(&g_peers_mutex);
+    mutex_initialize(&g_output_mutex);
 
     if (!network_initialize()) {
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        mutex_destroy(&g_peers_mutex);
+        mutex_destroy(&g_output_mutex);
         return EXIT_FAILURE;
     }
 
-    puts("Networking initialized successfully.");
-
-    // Create the TCP server socket.
-    socket_t server_socket = socket_create(
-        AF_INET,
-        SOCK_STREAM,
-        IPPROTO_TCP
-    );
-
-    if (server_socket == SOCKET_INVALID) {
+    thread_t accept_thread;
+    thread_t discovery_thread;
+    if (!thread_start_detached(&accept_thread, accept_worker, NULL) ||
+        !thread_start_detached(&discovery_thread, discovery_worker, NULL)) {
+        fprintf(stderr, "Could not start networking threads.\n");
         network_cleanup();
+        mutex_destroy(&g_peers_mutex);
+        mutex_destroy(&g_output_mutex);
         return EXIT_FAILURE;
     }
 
-    puts("TCP socket created successfully.");
+    printf("\nWelcome, %s!\n", g_local_name);
+    printf("Kmail is discovering users on your local network.\n");
+    printf("TCP port: %d | UDP discovery port: %d\n", TCP_PORT, UDP_DISCOVERY_PORT);
+    printf("Type a message and press Enter to broadcast it. Type /quit to exit.\n");
+    printf("------------------------------------------------------------\n> ");
+    fflush(stdout);
 
-    // Bind the server to the local loopback interface.
-    if (!socket_bind_ipv4(
-        server_socket,
-        "127.0.0.1",
-        TCP_PORT
-    )) {
-        socket_close(server_socket);
-        network_cleanup();
-        return EXIT_FAILURE;
+    char input[MAX_MESSAGE_LENGTH + 2];
+    while (g_running && fgets(input, sizeof(input), stdin) != NULL) {
+        size_t length = strlen(input);
+        if (length > 0 && input[length - 1] == '\n') {
+            input[--length] = '\0';
+        } else if (length == sizeof(input) - 1) {
+            int ch;
+            while ((ch = getchar()) != '\n' && ch != EOF) { }
+            puts("[ERROR] Message is too long; maximum is 1024 characters.");
+            printf("> ");
+            fflush(stdout);
+            continue;
+        }
+        if (length > 0 && input[length - 1] == '\r') {
+            input[--length] = '\0';
+        }
+
+        if (strcmp(input, "/quit") == 0) {
+            break;
+        }
+        if (length == 0) {
+            printf("> ");
+            fflush(stdout);
+            continue;
+        }
+
+        /* Display locally, then send the same message to every connected peer. */
+        mutex_lock(&g_output_mutex);
+        printf("You: %s\n", input);
+        mutex_unlock(&g_output_mutex);
+        broadcast_message(input);
+
+        printf("> ");
+        fflush(stdout);
     }
 
-    puts("TCP socket bound successfully.");
-
-    // Start listening for incoming connections.
-    if (!socket_listen(server_socket, SOMAXCONN)) {
-        socket_close(server_socket);
-        network_cleanup();
-        return EXIT_FAILURE;
-    }
-
-    puts("TCP server is listening.");
-    printf("Address: 127.0.0.1:%d\n", TCP_PORT);
-
-    puts("Waiting for an incoming connection...");
-
-    struct sockaddr_in client_address = {0};
-
-    socket_t client_socket = socket_accept(
-        server_socket,
-        &client_address
-    );
-
-    if (client_socket == SOCKET_INVALID) {
-        socket_close(server_socket);
-        network_cleanup();
-        return EXIT_FAILURE;
-    }
-
-    char client_ip[INET_ADDRSTRLEN];
-
-    if (inet_ntop(
-        AF_INET,
-        &client_address.sin_addr,
-        client_ip,
-        sizeof(client_ip)
-    ) == NULL) {
-        strcpy(client_ip, "Unknown");
-    }
-
-    printf("Client connected: %s:%d\n",
-        client_ip,
-        ntohs(client_address.sin_port));
-
-    socket_close(client_socket);
-    socket_close(server_socket);
-
+    puts("\nShutting down Kmail...");
     network_cleanup();
-
+    /* Detached workers terminate as the process exits. */
+    mutex_destroy(&g_peers_mutex);
+    mutex_destroy(&g_output_mutex);
     return EXIT_SUCCESS;
 }
