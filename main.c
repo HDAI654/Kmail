@@ -25,6 +25,16 @@
     #include <unistd.h>
     #include <errno.h>
 
+    // Socket modules
+    #include <sys/types.h>
+    #include <sys/socket.h>
+    #include <netinet/in.h>
+    #include <arpa/inet.h>
+    #include <unistd.h>
+    #include <errno.h>
+    #include <fcntl.h>
+
+
 #endif
 
 #ifdef _WIN32
@@ -102,6 +112,105 @@ static void network_cleanup(void)
 #endif
 }
 
+
+static socket_t socket_create(
+    int address_family,
+    int socket_type,
+    int protocol
+)
+{
+    socket_t socket_fd = socket(
+        address_family,
+        socket_type,
+        protocol
+    );
+
+    if (socket_fd == SOCKET_INVALID) {
+
+#ifdef _WIN32
+
+        fprintf(
+            stderr,
+            "Socket creation failed: %d\n",
+            WSAGetLastError()
+        );
+
+#else
+
+        perror("Socket creation failed");
+
+#endif
+
+        return SOCKET_INVALID;
+    }
+
+    return socket_fd;
+}
+
+static void socket_close(socket_t socket_fd)
+{
+    if (socket_fd == SOCKET_INVALID) {
+        return;
+    }
+
+#ifdef _WIN32
+
+    closesocket(socket_fd);
+
+#else
+
+    close(socket_fd);
+
+#endif
+}
+
+static bool socket_set_nonblocking(
+    socket_t socket_fd,
+    bool enabled
+)
+{
+#ifdef _WIN32
+
+    u_long mode = enabled ? 1UL : 0UL;
+
+    if (ioctlsocket(socket_fd, FIONBIO, &mode) == SOCKET_ERROR) {
+
+        fprintf(
+            stderr,
+            "Failed to configure socket: %d\n",
+            WSAGetLastError()
+        );
+
+        return false;
+    }
+
+#else
+
+    int flags = fcntl(socket_fd, F_GETFL, 0);
+
+    if (flags == -1) {
+        perror("Failed to get socket flags");
+        return false;
+    }
+
+    int updated_flags;
+
+    if (enabled) {
+        updated_flags = flags | O_NONBLOCK;
+    } else {
+        updated_flags = flags & ~O_NONBLOCK;
+    }
+
+    if (fcntl(socket_fd, F_SETFL, updated_flags) == -1) {
+        perror("Failed to set socket flags");
+        return false;
+    }
+
+#endif
+
+    return true;
+}
+
 int main(void)
 {
     printf("%s v%s\n", APP_NAME, APP_VERSION);
@@ -111,6 +220,32 @@ int main(void)
     }
 
     puts("Networking initialized successfully.");
+
+    // Create a TCP socket for testing.
+    socket_t test_socket = socket_create(
+        AF_INET,
+        SOCK_STREAM,
+        IPPROTO_TCP
+    );
+
+    if (test_socket == SOCKET_INVALID) {
+        network_cleanup();
+        return EXIT_FAILURE;
+    }
+
+    // Enable non-blocking mode.
+    if (!socket_set_nonblocking(test_socket, true)) {
+        socket_close(test_socket);
+        network_cleanup();
+        return EXIT_FAILURE;
+    }
+
+    puts("TCP socket created successfully.");
+    puts("Non-blocking mode enabled.");
+
+    socket_close(test_socket);
+
+    puts("Socket closed successfully.");
 
     network_cleanup();
 
