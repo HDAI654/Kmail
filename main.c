@@ -205,6 +205,40 @@ static bool socket_bind_ipv4(
     return true;
 }
 
+static bool socket_listen(
+    socket_t socket_fd,
+    int backlog
+)
+{
+    if (socket_fd == SOCKET_INVALID || backlog <= 0) {
+        return false;
+    }
+
+#ifdef _WIN32
+
+    if (listen(socket_fd, backlog) == SOCKET_ERROR) {
+
+        fprintf(
+            stderr,
+            "Socket listen failed: %d\n",
+            WSAGetLastError()
+        );
+
+        return false;
+    }
+
+#else
+
+    if (listen(socket_fd, backlog) == -1) {
+        perror("Socket listen failed");
+        return false;
+    }
+
+#endif
+
+    return true;
+}
+
 static void socket_close(socket_t socket_fd)
 {
     if (socket_fd == SOCKET_INVALID) {
