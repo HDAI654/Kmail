@@ -24,14 +24,6 @@
     #include <arpa/inet.h>
     #include <unistd.h>
     #include <errno.h>
-
-    // Socket modules
-    #include <sys/types.h>
-    #include <sys/socket.h>
-    #include <netinet/in.h>
-    #include <arpa/inet.h>
-    #include <unistd.h>
-    #include <errno.h>
     #include <fcntl.h>
 
 
@@ -147,6 +139,72 @@ static socket_t socket_create(
     return socket_fd;
 }
 
+static bool socket_bind_ipv4(
+    socket_t socket_fd,
+    const char *ipv4_address,
+    uint16_t port
+)
+{
+    if (socket_fd == SOCKET_INVALID || ipv4_address == NULL) {
+        return false;
+    }
+
+    struct sockaddr_in address = {0};
+
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+
+    // Convert the IPv4 string into its binary representation.
+    if (inet_pton(
+        AF_INET,
+        ipv4_address,
+        &address.sin_addr
+    ) != 1) {
+
+        fprintf(
+            stderr,
+            "Invalid IPv4 address: %s\n",
+            ipv4_address
+        );
+
+        return false;
+    }
+
+#ifdef _WIN32
+
+    if (bind(
+        socket_fd,
+        (const struct sockaddr *)&address,
+        (int)sizeof(address)
+    ) == SOCKET_ERROR) {
+
+        fprintf(
+            stderr,
+            "Socket binding failed: %d\n",
+            WSAGetLastError()
+        );
+
+        return false;
+    }
+
+#else
+
+    if (bind(
+        socket_fd,
+        (const struct sockaddr *)&address,
+        (socklen_t)sizeof(address)
+    ) == -1) {
+
+        perror("Socket binding failed");
+
+        return false;
+    }
+
+#endif
+
+    return true;
+}
+
 static void socket_close(socket_t socket_fd)
 {
     if (socket_fd == SOCKET_INVALID) {
@@ -221,7 +279,6 @@ int main(void)
 
     puts("Networking initialized successfully.");
 
-    // Create a TCP socket for testing.
     socket_t test_socket = socket_create(
         AF_INET,
         SOCK_STREAM,
@@ -233,14 +290,26 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    // Enable non-blocking mode.
+    puts("TCP socket created successfully.");
+
+    if (!socket_bind_ipv4(
+        test_socket,
+        "127.0.0.1",
+        0
+    )) {
+        socket_close(test_socket);
+        network_cleanup();
+        return EXIT_FAILURE;
+    }
+
+    puts("TCP socket bound successfully.");
+
     if (!socket_set_nonblocking(test_socket, true)) {
         socket_close(test_socket);
         network_cleanup();
         return EXIT_FAILURE;
     }
 
-    puts("TCP socket created successfully.");
     puts("Non-blocking mode enabled.");
 
     socket_close(test_socket);
