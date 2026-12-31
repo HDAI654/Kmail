@@ -2,6 +2,7 @@
 #define KMAIL_PRESENTATION_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef enum {
     UI_INFO,
@@ -21,6 +22,6 @@ void presentation_show_remote_message(const char *name, const char *message);
 void presentation_show_notice(ui_level_t level, const char *message);
 void presentation_show_async_notice(ui_level_t level, const char *message);
 void presentation_show_prompt(void);
-void presentation_clear_submitted_line(void);
+int presentation_read_line(char *buffer, size_t capacity);
 
 #endif

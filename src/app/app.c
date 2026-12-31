@@ -98,22 +98,17 @@ int app_run(void)
         "Type a message and press Enter. Type /quit to exit.");
     presentation_show_prompt();
 
-    char input[MAX_MESSAGE_LENGTH + 2];
-    while (g_running && fgets(input, sizeof(input), stdin) != NULL) {
-        presentation_clear_submitted_line();
-        size_t length = strlen(input);
-        if (length > 0 && input[length - 1] == '\n') {
-            input[--length] = '\0';
-        } else if (length == sizeof(input) - 1) {
-            int ch;
-            while ((ch = getchar()) != '\n' && ch != EOF) { }
+    char input[MAX_MESSAGE_LENGTH + 1];
+    while (g_running) {
+        int input_result = presentation_read_line(input, sizeof(input));
+        if (input_result == 0) break;
+        if (input_result < 0) {
             presentation_show_notice(UI_ERROR,
                 "Message is too long; maximum is 1024 characters.");
+            presentation_show_prompt();
             continue;
         }
-        if (length > 0 && input[length - 1] == '\r') {
-            input[--length] = '\0';
-        }
+        size_t length = strlen(input);
 
         if (strcmp(input, "/quit") == 0) {
             break;
