@@ -40,7 +40,7 @@
 #endif
 
 #define APP_NAME                 "Kmail"
-#define APP_VERSION              "1.0.3"
+#define APP_VERSION              "1.0.4"
 #define TCP_PORT                 45871
 #define UDP_DISCOVERY_PORT       45872
 #define DISCOVERY_INTERVAL_SEC   2

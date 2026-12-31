@@ -66,7 +66,8 @@ void peer_remove(socket_t socket_fd, const char *peer_name)
     }
     mutex_unlock(&g_peers_mutex);
 
-    if (removed) {
+    /* Local shutdown closes every peer socket too; that is not a remote leave. */
+    if (removed && g_running) {
         network_notify_peer_status(false, peer_name);
     }
 }
