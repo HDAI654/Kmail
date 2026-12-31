@@ -208,10 +208,14 @@ int presentation_read_line(char *buffer, size_t capacity)
 
         if (ch == '\r' || ch == '\n') {
             output_begin();
-            printf("\n");
+
+            /* Remove the typed line before showing its single confirmation. */
+            printf("\r\033[2K");
+
             g_prompt_active = false;
             g_input_length = 0;
             g_input_line[0] = '\0';
+
             output_end();
             break;
         }
