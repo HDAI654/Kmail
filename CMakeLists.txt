@@ -12,9 +12,15 @@ set(CMAKE_C_EXTENSIONS OFF)
 find_package(Threads REQUIRED)
 
 add_executable(kmail
-    main.c
+    src/main.c
+    src/state.c
+    src/platform.c
+    src/peer.c
+    src/discovery.c
+    src/network.c
 )
 
+target_include_directories(kmail PRIVATE include)
 target_link_libraries(kmail PRIVATE Threads::Threads)
 
 if(WIN32)
