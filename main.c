@@ -55,7 +55,7 @@
 /* ------------------------------ Configuration ---------------------------- */
 
 #define APP_NAME                 "Kmail"
-#define APP_VERSION              "1.0.0"
+#define APP_VERSION              "1.0.1"
 #define TCP_PORT                 45871
 #define UDP_DISCOVERY_PORT       45872
 #define DISCOVERY_INTERVAL_SEC   2
@@ -89,6 +89,24 @@ static char g_local_name[MAX_NAME_LENGTH + 1];
 static peer_t g_peers[MAX_PEERS];
 static mutex_t g_peers_mutex;
 static mutex_t g_output_mutex;
+
+static void terminal_enable_ansi(void)
+{
+#ifdef _WIN32
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (output != INVALID_HANDLE_VALUE && GetConsoleMode(output, &mode)) {
+        SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+#endif
+}
+
+/* Remove the terminal-echoed input line after Enter. */
+static void terminal_clear_submitted_line(void)
+{
+    printf("\033[1A\r\033[2K");
+    fflush(stdout);
+}
 
 /* ------------------------------ Mutex helpers ---------------------------- */
 
@@ -306,7 +324,7 @@ static bool peer_add(socket_t socket_fd, const char *peer_id, const char *peer_n
 
     if (added) {
         mutex_lock(&g_output_mutex);
-        printf("\n[ONLINE] %s joined the chat.\n> ", peer_name);
+        printf("\r\033[2K[ONLINE] %s joined the chat.\n> ", peer_name);
         fflush(stdout);
         mutex_unlock(&g_output_mutex);
     }
@@ -331,7 +349,7 @@ static void peer_remove(socket_t socket_fd, const char *peer_name)
 
     if (removed) {
         mutex_lock(&g_output_mutex);
-        printf("\n[OFFLINE] %s left the chat.\n> ", peer_name);
+        printf("\r\033[2K[OFFLINE] %s left the chat.\n> ", peer_name);
         fflush(stdout);
         mutex_unlock(&g_output_mutex);
     }
@@ -442,7 +460,7 @@ static THREAD_RETURN THREAD_CALL connection_worker(void *argument)
             }
 
             mutex_lock(&g_output_mutex);
-            printf("\n%s: %s\n> ", sender_name, separator);
+            printf("\r\033[2K%s: %s\n> ", sender_name, separator);
             fflush(stdout);
             mutex_unlock(&g_output_mutex);
         }
@@ -527,9 +545,28 @@ static THREAD_RETURN THREAD_CALL discovery_worker(void *unused)
                 broadcast_address.sin_family = AF_INET;
                 broadcast_address.sin_port = htons(UDP_DISCOVERY_PORT);
                 broadcast_address.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-                sendto(g_discovery_socket, announcement, length, 0,
-                       (struct sockaddr *)&broadcast_address,
-                       (int)sizeof(broadcast_address));
+                int sent = sendto(g_discovery_socket, announcement, length, 0,
+                                  (struct sockaddr *)&broadcast_address,
+                                  (int)sizeof(broadcast_address));
+#ifdef _WIN32
+                if (sent == SOCKET_ERROR) {
+                    int error_code = WSAGetLastError();
+                    mutex_lock(&g_output_mutex);
+                    printf("\\r\\033[2K[NETWORK WARNING] UDP broadcast failed (Winsock %d).\\n> ",
+                           error_code);
+                    fflush(stdout);
+                    mutex_unlock(&g_output_mutex);
+                }
+#else
+                if (sent < 0) {
+                    int error_code = errno;
+                    mutex_lock(&g_output_mutex);
+                    printf("\\r\\033[2K[NETWORK WARNING] UDP broadcast failed: %s.\\n> ",
+                           strerror(error_code));
+                    fflush(stdout);
+                    mutex_unlock(&g_output_mutex);
+                }
+#endif
             }
             last_announcement = now;
         }
@@ -582,6 +619,21 @@ static THREAD_RETURN THREAD_CALL discovery_worker(void *unused)
                         (int)sizeof(sender)) == 0) {
                 start_connection(outgoing, false, peer_id, peer_name);
             } else {
+#ifdef _WIN32
+                int error_code = WSAGetLastError();
+                mutex_lock(&g_output_mutex);
+                printf("\\r\\033[2K[NETWORK] TCP connection to %s:%u failed (Winsock %d); will retry.\\n> ",
+                       inet_ntoa(sender.sin_addr), peer_port, error_code);
+                fflush(stdout);
+                mutex_unlock(&g_output_mutex);
+#else
+                int error_code = errno;
+                mutex_lock(&g_output_mutex);
+                printf("\\r\\033[2K[NETWORK] TCP connection to %s:%u failed (%s); will retry.\\n> ",
+                       inet_ntoa(sender.sin_addr), peer_port, strerror(error_code));
+                fflush(stdout);
+                mutex_unlock(&g_output_mutex);
+#endif
                 socket_close(outgoing);
             }
         }
@@ -694,6 +746,42 @@ static bool network_initialize(void)
     return true;
 }
 
+static void network_doctor_report(void)
+{
+    struct sockaddr_in tcp_address;
+#ifdef _WIN32
+    int address_length = (int)sizeof(tcp_address);
+#else
+    socklen_t address_length = (socklen_t)sizeof(tcp_address);
+#endif
+
+    puts("\nKmail Network Doctor");
+    puts("----------------------------------------");
+
+    if (g_listen_socket != SOCKET_INVALID &&
+        getsockname(g_listen_socket, (struct sockaddr *)&tcp_address,
+                    &address_length) == 0) {
+        printf("[OK] TCP listener ready on port %d (all IPv4 interfaces).\n",
+               TCP_PORT);
+    } else {
+        printf("[ERROR] TCP listener check failed.\n");
+    }
+
+    if (g_discovery_socket != SOCKET_INVALID) {
+        printf("[OK] UDP discovery socket bound to port %d.\n",
+               UDP_DISCOVERY_PORT);
+        printf("[INFO] Broadcast announcements repeat every %d seconds.\n",
+               DISCOVERY_INTERVAL_SEC);
+    } else {
+        printf("[ERROR] UDP discovery socket is unavailable.\n");
+    }
+
+    puts("[INFO] Firewall rules cannot be verified reliably from this process.");
+    puts("[INFO] If peers are not found, allow inbound TCP 45871 and UDP 45872.");
+    puts("[INFO] Failed TCP connection attempts are retried on later announcements.");
+    puts("----------------------------------------");
+}
+
 static void network_cleanup(void)
 {
     g_running = false;
@@ -750,6 +838,7 @@ static void generate_peer_id(void)
 
 int main(void)
 {
+    terminal_enable_ansi();
     printf("%s %s — Global LAN Chat\n", APP_NAME, APP_VERSION);
     printf("Enter your display name (max %d characters): ", MAX_NAME_LENGTH);
     fflush(stdout);
@@ -791,12 +880,14 @@ int main(void)
     printf("\nWelcome, %s!\n", g_local_name);
     printf("Kmail is discovering users on your local network.\n");
     printf("TCP port: %d | UDP discovery port: %d\n", TCP_PORT, UDP_DISCOVERY_PORT);
-    printf("Type a message and press Enter to broadcast it. Type /quit to exit.\n");
+    network_doctor_report();
+    printf("Type a message and press Enter to send. Type /quit to exit.\n");
     printf("------------------------------------------------------------\n> ");
     fflush(stdout);
 
     char input[MAX_MESSAGE_LENGTH + 2];
     while (g_running && fgets(input, sizeof(input), stdin) != NULL) {
+        terminal_clear_submitted_line();
         size_t length = strlen(input);
         if (length > 0 && input[length - 1] == '\n') {
             input[--length] = '\0';
