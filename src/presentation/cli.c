@@ -159,6 +159,9 @@ int presentation_read_line(char *buffer, size_t capacity)
         return 0;
     }
 
+    /* Clear previous input before reading a new line. */
+    buffer[0] = '\0';
+
 #ifdef _WIN32
     if (!_isatty(_fileno(stdin))) {
         if (fgets(buffer, (int)capacity, stdin) == NULL) return 0;
@@ -207,6 +210,7 @@ int presentation_read_line(char *buffer, size_t capacity)
 #endif
 
         if (ch == '\r' || ch == '\n') {
+            buffer[used] = '\0';
             output_begin();
 
             /* Remove the typed line before showing its single confirmation. */
