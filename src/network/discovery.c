@@ -1,4 +1,5 @@
 #include "kmail.h"
+#include "network.h"
 
 /* ------------------------------ UDP discovery thread --------------------- */
 
@@ -26,20 +27,18 @@ THREAD_RETURN THREAD_CALL discovery_worker(void *unused)
 #ifdef _WIN32
                 if (sent == SOCKET_ERROR) {
                     int error_code = WSAGetLastError();
-                    mutex_lock(&g_output_mutex);
-                    printf("\\r\\033[2K[NETWORK WARNING] UDP broadcast failed (Winsock %d).\\n> ",
-                           error_code);
-                    fflush(stdout);
-                    mutex_unlock(&g_output_mutex);
+                    char notice[160];
+                    snprintf(notice, sizeof(notice),
+                             "UDP broadcast failed (Winsock %d).", error_code);
+                    network_notify_notice(NETWORK_NOTICE_WARNING, notice);
                 }
 #else
                 if (sent < 0) {
                     int error_code = errno;
-                    mutex_lock(&g_output_mutex);
-                    printf("\\r\\033[2K[NETWORK WARNING] UDP broadcast failed: %s.\\n> ",
-                           strerror(error_code));
-                    fflush(stdout);
-                    mutex_unlock(&g_output_mutex);
+                    char notice[192];
+                    snprintf(notice, sizeof(notice), "UDP broadcast failed: %s.",
+                             strerror(error_code));
+                    network_notify_notice(NETWORK_NOTICE_WARNING, notice);
                 }
 #endif
             }
@@ -96,18 +95,18 @@ THREAD_RETURN THREAD_CALL discovery_worker(void *unused)
             } else {
 #ifdef _WIN32
                 int error_code = WSAGetLastError();
-                mutex_lock(&g_output_mutex);
-                printf("\\r\\033[2K[NETWORK] TCP connection to %s:%u failed (Winsock %d); will retry.\\n> ",
-                       inet_ntoa(sender.sin_addr), peer_port, error_code);
-                fflush(stdout);
-                mutex_unlock(&g_output_mutex);
+                char notice[256];
+                snprintf(notice, sizeof(notice),
+                         "TCP connection to %s:%u failed (Winsock %d); will retry.",
+                         inet_ntoa(sender.sin_addr), peer_port, error_code);
+                network_notify_notice(NETWORK_NOTICE_WARNING, notice);
 #else
                 int error_code = errno;
-                mutex_lock(&g_output_mutex);
-                printf("\\r\\033[2K[NETWORK] TCP connection to %s:%u failed (%s); will retry.\\n> ",
-                       inet_ntoa(sender.sin_addr), peer_port, strerror(error_code));
-                fflush(stdout);
-                mutex_unlock(&g_output_mutex);
+                char notice[256];
+                snprintf(notice, sizeof(notice),
+                         "TCP connection to %s:%u failed (%s); will retry.",
+                         inet_ntoa(sender.sin_addr), peer_port, strerror(error_code));
+                network_notify_notice(NETWORK_NOTICE_WARNING, notice);
 #endif
                 socket_close(outgoing);
             }

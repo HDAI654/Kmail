@@ -1,4 +1,5 @@
 #include "kmail.h"
+#include "network.h"
 
 /* ------------------------------ Initialization --------------------------- */
 
@@ -7,14 +8,14 @@ bool network_initialize(void)
 #ifdef _WIN32
     WSADATA data;
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
-        fprintf(stderr, "Winsock initialization failed.\n");
+        network_notify_notice(NETWORK_NOTICE_ERROR, "Winsock initialization failed.");
         return false;
     }
 #endif
 
     g_listen_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (g_listen_socket == SOCKET_INVALID) {
-        perror("TCP socket creation failed");
+        network_notify_notice(NETWORK_NOTICE_ERROR, "TCP socket creation failed.");
         return false;
     }
 
@@ -40,7 +41,10 @@ bool network_initialize(void)
              (socklen_t)sizeof(local_address)
 #endif
              ) != 0 || listen(g_listen_socket, SOMAXCONN) != 0) {
-        fprintf(stderr, "Cannot listen on TCP port %d. Is another Kmail instance running?\n", TCP_PORT);
+        char notice[160];
+        snprintf(notice, sizeof(notice),
+                 "Cannot listen on TCP port %d. Is another Kmail instance running?", TCP_PORT);
+        network_notify_notice(NETWORK_NOTICE_ERROR, notice);
         socket_close(g_listen_socket);
         g_listen_socket = SOCKET_INVALID;
         return false;
@@ -48,7 +52,7 @@ bool network_initialize(void)
 
     g_discovery_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (g_discovery_socket == SOCKET_INVALID) {
-        fprintf(stderr, "UDP discovery socket creation failed.\n");
+        network_notify_notice(NETWORK_NOTICE_ERROR, "UDP discovery socket creation failed.");
         return false;
     }
 
@@ -95,7 +99,10 @@ bool network_initialize(void)
              (socklen_t)sizeof(discovery_address)
 #endif
              ) != 0) {
-        fprintf(stderr, "Cannot bind UDP discovery port %d.\n", UDP_DISCOVERY_PORT);
+        char notice[128];
+        snprintf(notice, sizeof(notice), "Cannot bind UDP discovery port %d.",
+                 UDP_DISCOVERY_PORT);
+        network_notify_notice(NETWORK_NOTICE_ERROR, notice);
         socket_close(g_discovery_socket);
         g_discovery_socket = SOCKET_INVALID;
         return false;
@@ -113,31 +120,89 @@ void network_doctor_report(void)
     socklen_t address_length = (socklen_t)sizeof(tcp_address);
 #endif
 
-    puts("\nKmail Network Doctor");
-    puts("----------------------------------------");
-
+    network_notify_notice(NETWORK_NOTICE_INFO, "Kmail Network Doctor");
     if (g_listen_socket != SOCKET_INVALID &&
         getsockname(g_listen_socket, (struct sockaddr *)&tcp_address,
                     &address_length) == 0) {
-        printf("[OK] TCP listener ready on port %d (all IPv4 interfaces).\n",
-               TCP_PORT);
+        char message[128];
+        snprintf(message, sizeof(message),
+                 "TCP listener ready on port %d (all IPv4 interfaces).", TCP_PORT);
+        network_notify_notice(NETWORK_NOTICE_INFO, message);
     } else {
-        printf("[ERROR] TCP listener check failed.\n");
+        network_notify_notice(NETWORK_NOTICE_ERROR, "TCP listener check failed.");
     }
 
     if (g_discovery_socket != SOCKET_INVALID) {
-        printf("[OK] UDP discovery socket bound to port %d.\n",
-               UDP_DISCOVERY_PORT);
-        printf("[INFO] Broadcast announcements repeat every %d seconds.\n",
-               DISCOVERY_INTERVAL_SEC);
+        char message[128];
+        snprintf(message, sizeof(message), "UDP discovery socket bound to port %d.",
+                 UDP_DISCOVERY_PORT);
+        network_notify_notice(NETWORK_NOTICE_INFO, message);
+        snprintf(message, sizeof(message), "Broadcast announcements repeat every %d seconds.",
+                 DISCOVERY_INTERVAL_SEC);
+        network_notify_notice(NETWORK_NOTICE_INFO, message);
     } else {
-        printf("[ERROR] UDP discovery socket is unavailable.\n");
+        network_notify_notice(NETWORK_NOTICE_ERROR, "UDP discovery socket is unavailable.");
     }
 
-    puts("[INFO] Firewall rules cannot be verified reliably from this process.");
-    puts("[INFO] If peers are not found, allow inbound TCP 45871 and UDP 45872.");
-    puts("[INFO] Failed TCP connection attempts are retried on later announcements.");
-    puts("----------------------------------------");
+    network_notify_notice(NETWORK_NOTICE_INFO,
+                          "Firewall rules cannot be verified reliably from this process.");
+    network_notify_notice(NETWORK_NOTICE_INFO,
+                          "If peers are not found, allow inbound TCP 45871 and UDP 45872.");
+    network_notify_notice(NETWORK_NOTICE_INFO,
+                          "Failed TCP connection attempts are retried on later announcements.");
+}
+
+
+static network_events_t g_events;
+
+void network_set_events(const network_events_t *events)
+{
+    if (events != NULL) {
+        g_events = *events;
+    } else {
+        memset(&g_events, 0, sizeof(g_events));
+    }
+}
+
+void network_notify_peer_status(bool online, const char *name)
+{
+    if (g_events.peer_status != NULL) {
+        g_events.peer_status(online, name);
+    }
+}
+
+void network_notify_message(const char *name, const char *message)
+{
+    if (g_events.message_received != NULL) {
+        g_events.message_received(name, message);
+    }
+}
+
+void network_notify_notice(int level, const char *message)
+{
+    if (g_events.notice != NULL) {
+        g_events.notice((network_notice_level_t)level, message);
+    }
+}
+
+bool network_start_workers(void)
+{
+    thread_t accept_thread;
+    thread_t discovery_thread;
+    if (!thread_start_detached(&accept_thread, accept_worker, NULL)) {
+        network_notify_notice(NETWORK_NOTICE_ERROR, "Could not start TCP accept worker.");
+        return false;
+    }
+    if (!thread_start_detached(&discovery_thread, discovery_worker, NULL)) {
+        network_notify_notice(NETWORK_NOTICE_ERROR, "Could not start UDP discovery worker.");
+        return false;
+    }
+    return true;
+}
+
+size_t network_send_message(const char *message)
+{
+    return broadcast_message(message);
 }
 
 void network_cleanup(void)

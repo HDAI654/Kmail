@@ -1,4 +1,5 @@
 #include "kmail.h"
+#include "network.h"
 
 /* ------------------------------ Peer management -------------------------- */
 
@@ -44,10 +45,7 @@ bool peer_add(socket_t socket_fd, const char *peer_id, const char *peer_name)
     mutex_unlock(&g_peers_mutex);
 
     if (added) {
-        mutex_lock(&g_output_mutex);
-        printf("\r\033[2K[ONLINE] %s joined the chat.\n> ", peer_name);
-        fflush(stdout);
-        mutex_unlock(&g_output_mutex);
+        network_notify_peer_status(true, peer_name);
     }
 
     return added;
@@ -69,14 +67,11 @@ void peer_remove(socket_t socket_fd, const char *peer_name)
     mutex_unlock(&g_peers_mutex);
 
     if (removed) {
-        mutex_lock(&g_output_mutex);
-        printf("\r\033[2K[OFFLINE] %s left the chat.\n> ", peer_name);
-        fflush(stdout);
-        mutex_unlock(&g_output_mutex);
+        network_notify_peer_status(false, peer_name);
     }
 }
 
-void broadcast_message(const char *message)
+size_t broadcast_message(const char *message)
 {
     char frame[MAX_LINE_LENGTH];
     int frame_length = snprintf(
@@ -89,7 +84,7 @@ void broadcast_message(const char *message)
     );
 
     if (frame_length < 0 || (size_t)frame_length >= sizeof(frame)) {
-        return;
+        return 0;
     }
 
     size_t delivered_to = 0;
@@ -108,11 +103,7 @@ void broadcast_message(const char *message)
 
     mutex_unlock(&g_peers_mutex);
 
-    if (delivered_to == 0) {
-        mutex_lock(&g_output_mutex);
-        puts("[INFO] No other users are connected yet; message was not delivered.");
-        mutex_unlock(&g_output_mutex);
-    }
+    return delivered_to;
 }
 
 /* ------------------------------ Connection workers ----------------------- */
@@ -180,10 +171,7 @@ THREAD_RETURN THREAD_CALL connection_worker(void *argument)
                 continue;
             }
 
-            mutex_lock(&g_output_mutex);
-            printf("\r\033[2K%s: %s\n> ", sender_name, separator);
-            fflush(stdout);
-            mutex_unlock(&g_output_mutex);
+            network_notify_message(sender_name, separator);
         }
     }
 

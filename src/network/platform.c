@@ -1,25 +1,6 @@
 #include "kmail.h"
 
-void terminal_enable_ansi(void)
-{
-#ifdef _WIN32
-    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode = 0;
-    if (output != INVALID_HANDLE_VALUE && GetConsoleMode(output, &mode)) {
-        SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    }
-#endif
-}
-
-/* Remove the terminal-echoed input line after Enter. */
-void terminal_clear_submitted_line(void)
-{
-    printf("\033[1A\r\033[2K");
-    fflush(stdout);
-}
-
-/* ------------------------------ Mutex helpers ---------------------------- */
-
+/* Cross-platform synchronization, thread, and socket primitives. */
 void mutex_initialize(mutex_t *mutex)
 {
 #ifdef _WIN32
@@ -56,8 +37,6 @@ void mutex_destroy(mutex_t *mutex)
 #endif
 }
 
-/* ------------------------------ Thread helpers --------------------------- */
-
 bool thread_start_detached(
     thread_t *thread,
     THREAD_RETURN (THREAD_CALL *entry)(void *),
@@ -82,8 +61,6 @@ bool thread_start_detached(
     return result == 0;
 #endif
 }
-
-/* ------------------------------ Socket helpers --------------------------- */
 
 void socket_close(socket_t socket_fd)
 {
@@ -112,7 +89,6 @@ void socket_shutdown(socket_t socket_fd)
 bool socket_send_all(socket_t socket_fd, const char *data, size_t length)
 {
     size_t sent_total = 0;
-
     while (sent_total < length) {
         size_t remaining = length - sent_total;
         int chunk = remaining > 4096 ? 4096 : (int)remaining;
@@ -144,15 +120,13 @@ bool socket_send_all(socket_t socket_fd, const char *data, size_t length)
         }
         sent_total += (size_t)sent;
     }
-
     return true;
 }
 
-/* Read one newline-terminated TCP frame. Returns 1, 0 on disconnect, -1 on error. */
+/* TCP is a byte stream, so collect one complete newline-delimited frame. */
 int socket_receive_line(socket_t socket_fd, char *buffer, size_t capacity)
 {
     size_t used = 0;
-
     if (capacity < 2) {
         return -1;
     }
@@ -184,7 +158,5 @@ int socket_receive_line(socket_t socket_fd, char *buffer, size_t capacity)
             buffer[used++] = byte;
         }
     }
-
-    /* Oversized frames are rejected rather than truncated ambiguously. */
     return -1;
 }

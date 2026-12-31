@@ -1,9 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Kmail
-    VERSION 1.0.1
-    LANGUAGES C
-)
+project(Kmail VERSION 1.0.2 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -13,11 +10,13 @@ find_package(Threads REQUIRED)
 
 add_executable(kmail
     src/main.c
-    src/state.c
-    src/platform.c
-    src/peer.c
-    src/discovery.c
-    src/network.c
+    src/app/app.c
+    src/presentation/cli.c
+    src/network/state.c
+    src/network/platform.c
+    src/network/network.c
+    src/network/discovery.c
+    src/network/peer.c
 )
 
 target_include_directories(kmail PRIVATE include)

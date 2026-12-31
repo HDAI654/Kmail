@@ -39,9 +39,8 @@
     typedef pthread_mutex_t mutex_t;
 #endif
 
-/* Application configuration shared by the modules. */
 #define APP_NAME                 "Kmail"
-#define APP_VERSION              "1.0.1"
+#define APP_VERSION              "1.0.2"
 #define TCP_PORT                 45871
 #define UDP_DISCOVERY_PORT       45872
 #define DISCOVERY_INTERVAL_SEC   2
@@ -65,7 +64,6 @@ typedef struct {
     char name[MAX_NAME_LENGTH + 1];
 } connection_context_t;
 
-/* Shared process state. Defined once in state.c. */
 extern volatile bool g_running;
 extern socket_t g_listen_socket;
 extern socket_t g_discovery_socket;
@@ -75,12 +73,6 @@ extern peer_t g_peers[MAX_PEERS];
 extern mutex_t g_peers_mutex;
 extern mutex_t g_output_mutex;
 
-/* Terminal and input helpers. */
-void terminal_enable_ansi(void);
-void terminal_clear_submitted_line(void);
-bool valid_display_name(const char *name);
-
-/* Platform, thread, mutex, and socket helpers. */
 void mutex_initialize(mutex_t *mutex);
 void mutex_lock(mutex_t *mutex);
 void mutex_unlock(mutex_t *mutex);
@@ -93,20 +85,17 @@ void socket_shutdown(socket_t socket_fd);
 bool socket_send_all(socket_t socket_fd, const char *data, size_t length);
 int socket_receive_line(socket_t socket_fd, char *buffer, size_t capacity);
 
-/* Peer and connection operations. */
 bool peer_is_known(const char *peer_id);
 bool peer_add(socket_t socket_fd, const char *peer_id, const char *peer_name);
 void peer_remove(socket_t socket_fd, const char *peer_name);
-void broadcast_message(const char *message);
+size_t broadcast_message(const char *message);
 THREAD_RETURN THREAD_CALL connection_worker(void *argument);
 bool start_connection(socket_t socket_fd, bool inbound,
                       const char *peer_id, const char *peer_name);
 THREAD_RETURN THREAD_CALL accept_worker(void *unused);
-
-/* Discovery and network lifecycle. */
 THREAD_RETURN THREAD_CALL discovery_worker(void *unused);
-bool network_initialize(void);
-void network_doctor_report(void);
-void network_cleanup(void);
+void network_notify_peer_status(bool online, const char *name);
+void network_notify_message(const char *name, const char *message);
+void network_notify_notice(int level, const char *message);
 
 #endif
